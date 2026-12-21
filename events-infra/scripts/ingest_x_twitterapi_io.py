@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ingest_x_twitterapi_io.py — Historical X ingester via TwitterAPI.io.
 
-Uses the third-party TwitterAPI.io service ($0.15/1000 tweets vs $5/1000 official).
+TwitterAPI.io has shut down (HTTP 410). Even --dry-run attempts a live fetch.
 Stores in a separate datalake subfolder for comparison.
 
 Usage:
@@ -20,11 +20,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from dbkit.constants import DB_BASE, load_dotenv_files  # noqa: E402
-from dbkit.http import HttpRetryError, request_json  # noqa: E402
+from dbkit.http import request_json  # noqa: E402
 
 log = logging.getLogger("ingest_x_twitterapiio")
 
@@ -108,11 +110,20 @@ def run(args: argparse.Namespace) -> int:
 
         try:
             resp = fetch_page(api_key, query)
-        except (HttpRetryError, Exception) as e:
-            log.error("fetch failed: %s", e)
-            break
+        except Exception as exc:
+            reason = type(exc).__name__
+            if isinstance(exc, httpx.HTTPStatusError):
+                reason = f"HTTP {exc.response.status_code}"
+                if exc.response.status_code == 410:
+                    reason += " Gone (TwitterAPI.io retired)"
+            log.error("incomplete fetch (%s): pages=%d tweets=%d", reason, total_pages, total_tweets)
+            return 1
 
-        tweets = resp.get("tweets") or []
+        if (not isinstance(resp, dict) or resp.get("status") == "error"
+                or not isinstance(resp.get("tweets"), list)):
+            log.error("invalid search response: pages=%d tweets=%d", total_pages, total_tweets)
+            return 1
+        tweets = resp["tweets"]
 
         if not tweets:
             log.info("no more results")
